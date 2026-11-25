@@ -35,5 +35,6 @@ export PATH="${PATH}:$HOME/bin"
 alias ls='lsd --group-dirs first'
 alias cat='bat -p --paging=never'
 alias d='dot'
+alias g='dot g'
 
 [ -f "$HOME/work/work.zsh" ] && source "$HOME/work/work.zsh"

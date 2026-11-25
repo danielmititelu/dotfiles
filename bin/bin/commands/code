@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# desc: Pick a repo from ~/repos with fzf and open it in VS Code
+set -euo pipefail
+
+REPOS_DIR="${REPOS_DIR:-$HOME/repos}"
+
+if ! command -v fzf >/dev/null 2>&1; then
+    echo "code: fzf not found in PATH" >&2
+    exit 1
+fi
+if [ ! -d "$REPOS_DIR" ]; then
+    echo "code: repos dir not found: $REPOS_DIR" >&2
+    exit 1
+fi
+
+# Direct form: dot code <name> opens it without the picker.
+if [ $# -gt 0 ] && [ -d "$REPOS_DIR/$1" ]; then
+    exec code "$REPOS_DIR/$1"
+fi
+
+repo="$(ls -1 "$REPOS_DIR" \
+    | fzf --prompt='open repo ' --height=40% --reverse ${1:+--query="$1"})" \
+    || { echo "code: cancelled" >&2; exit 130; }
+
+exec code "$REPOS_DIR/$repo"
