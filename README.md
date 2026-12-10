@@ -5,6 +5,12 @@ GNU `stow` to create symlink
 ./init.sh
 ```
 
+### Agents (Copilot + Claude Code)
+Shared instructions live in `agents/.agents/AGENTS.md` and skills in
+`agents/.agents/skills/`. The `copilot` and `claude` stow packages are just
+symlinks into them (`~/.copilot/copilot-instructions.md`, `~/.claude/CLAUDE.md`,
+`~/.claude/skills`), so edit once and both tools pick it up.
+
 ### Bin scripts
 A single `dot` entrypoint dispatches to the scripts in `bin/bin/commands/`.
 ```

@@ -13,6 +13,7 @@ stow -t ~ hammerspoon
 stow -t ~ launchagents
 stow -t ~ agents
 stow -t ~ copilot
+stow -t ~ claude
 
 launchctl load ~/Library/LaunchAgents/com.user.nomouseaccel.plist 2>/dev/null || true
 
