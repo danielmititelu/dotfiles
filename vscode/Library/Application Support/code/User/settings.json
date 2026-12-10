@@ -64,6 +64,10 @@
     "chat.viewSessions.orientation": "stacked",
     "python.analysis.extraPaths": [],
     "chat.tools.terminal.autoApprove": {
-        "~/bin/dot": true
-    }
+        "~/bin/dot": true,
+        "/^dot prs$/": true
+    },
+    "editor.textMateWebAssembly": true,
+    "sessions.experimental.detailsPosition": "top",
+    "sessions.experimental.floatingDetails": true
 }

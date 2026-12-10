@@ -75,4 +75,12 @@
         "command": "-references-view.findReferences",
         "when": "editorHasReferenceProvider"
     },
+    {
+        "key": "ctrl+cmd+a",
+        "command": "workbench.action.openAgentsWindow",
+        "args": {
+            "source": "keyboardShortcut"
+        },
+        "systemWide": true
+    },
 ]

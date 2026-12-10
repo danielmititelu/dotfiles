@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# desc: Git helpers (subcommands: main, switch, undo, pr list)
+# desc: Git helpers (subcommands: switch, undo, draft, pr list)
 
 set -eu
 
@@ -8,12 +8,18 @@ usage() {
 Usage: dot g <subcommand> [options]
 
 Subcommands:
-  main        Check out the repo's default development branch (develop/master/main,
-              whatever the remote says) and pull.
-  switch      Pick a local branch with fzf (most recent work first) and switch
-              to it. 'g switch -' or 'g switch <name>' passes through to git.
+  switch      Pick a local branch with fzf and switch to it. The repo's default
+              branch (develop/master/main, whatever the remote says) is listed
+              first, then the rest with the most recent work first.
+              The '+ new branch' row above them asks for a name and creates
+              the branch from wherever you are.
+              'g switch -' or 'g switch <name>' passes through to git.
   undo        Undo the last local commit, keeping its changes staged.
               Refuses if the commit was already pushed.
+  draft       Push the current branch and open a draft PR for it, then print
+              the PR link. Asks which branch to merge into (pick another
+              feature branch for a stacked PR); 'g draft <base>' skips the
+              question. The body is the repo's PR template, if it has one.
   pr list     Alias for the machine-local 'prs' command (work machines only).
 
 Run 'dot g <subcommand> --help' for subcommand options.
@@ -32,23 +38,38 @@ if [ $# -eq 0 ]; then
     exit 0
 fi
 
-g_main() {
-    require_cmd git
-    if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-        echo "g main: not inside a git repo" >&2
-        return 1
-    fi
-
-    # The remote's default branch, cached locally as origin/HEAD.
+# Prints the remote's default branch, cached locally as origin/HEAD, or nothing
+# when it can't be determined (no origin, or the remote is unreachable).
+default_branch() {
     local ref
     if ! ref="$(git symbolic-ref -q refs/remotes/origin/HEAD)"; then
         # Not cached — ask the remote once and cache it.
-        git remote set-head origin --auto >/dev/null
-        ref="$(git symbolic-ref -q refs/remotes/origin/HEAD)"
+        git remote set-head origin --auto >/dev/null 2>&1 || return 0
+        ref="$(git symbolic-ref -q refs/remotes/origin/HEAD)" || return 0
     fi
-    local branch="${ref#refs/remotes/origin/}"
+    echo "${ref#refs/remotes/origin/}"
+}
 
-    git checkout "$branch" && git pull
+# Prints the local branches other than the current one as picker rows: the
+# default branch first, labelled, then the rest with the most recent work first.
+branch_rows() {
+    local current default
+    current="$(git branch --show-current)"
+    default="$(default_branch)"
+    if [ -n "$default" ] && [ "$default" != "$current" ]; then
+        printf '%s\t(default)\n' "$default"
+    fi
+    git branch --sort=-committerdate --format='%(refname:short)' \
+        | grep -vxF -e "$current" -e "$default" || true
+}
+
+# Prints the path of the repo's PR template, or nothing if it has none.
+pr_template() {
+    local root dir
+    root="$(git rev-parse --show-toplevel)"
+    for dir in .github . docs; do
+        find "$root/$dir" -maxdepth 1 -type f -iname 'pull_request_template.md' 2>/dev/null || true
+    done | head -n 1
 }
 
 g_switch() {
@@ -63,12 +84,82 @@ g_switch() {
         return
     fi
     require_cmd fzf
-    local branch
-    branch="$(git branch --sort=-committerdate --format='%(refname:short)' \
-        | grep -vx "$(git branch --show-current)" \
-        | fzf --prompt='switch to ' --height=40% --reverse --no-sort)" \
+    local new_row='+ new branch' branch name
+    # The cursor starts on the first branch, so Enter still goes to the default.
+    branch="$({ echo "$new_row"; branch_rows; } \
+        | fzf --prompt='switch to ' --height=40% --reverse --no-sort \
+            --bind 'load:pos(2)')" \
         || { echo "g switch: cancelled" >&2; return 130; }
-    git switch "$branch"
+    if [ "$branch" = "$new_row" ]; then
+        read -r -p 'new branch name: ' name || true
+        if [ -z "$name" ]; then
+            echo "g switch: cancelled" >&2
+            return 130
+        fi
+        git switch -c "$name"
+        return
+    fi
+    # Drop the "(default)" label from the picked row.
+    git switch "${branch%%$'\t'*}"
+}
+
+g_draft() {
+    require_cmd git
+    require_cmd gh
+    if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+        echo "g draft: not inside a git repo" >&2
+        return 1
+    fi
+    local current default existing base rows template
+    current="$(git branch --show-current)"
+    if [ -z "$current" ]; then
+        echo "g draft: not on a branch" >&2
+        return 1
+    fi
+    default="$(default_branch)"
+    if [ "$current" = "$default" ]; then
+        echo "g draft: on the default branch ($default); create a branch first with 'g switch'" >&2
+        return 1
+    fi
+
+    existing="$(gh pr list --head "$current" --state open --json url --jq '.[0].url // empty')"
+    if [ -n "$existing" ]; then
+        echo "PR already open for $current:"
+        echo "$existing"
+        return
+    fi
+
+    if [ $# -gt 0 ]; then
+        base="$1"
+    else
+        require_cmd fzf
+        rows="$(branch_rows)"
+        if [ -z "$rows" ]; then
+            echo "g draft: no other branch to use as base" >&2
+            return 1
+        fi
+        base="$(echo "$rows" \
+            | fzf --prompt='base branch ' --height=40% --reverse --no-sort --select-1)" \
+            || { echo "g draft: cancelled" >&2; return 130; }
+        base="${base%%$'\t'*}"
+    fi
+    if ! git show-ref --verify --quiet "refs/remotes/origin/$base"; then
+        echo "g draft: base '$base' is not on origin; push it first" >&2
+        return 1
+    fi
+    if [ "$(git rev-list --count "origin/$base..HEAD")" -eq 0 ]; then
+        echo "g draft: no commits ahead of $base" >&2
+        return 1
+    fi
+
+    git push -u origin HEAD
+    # gh skips the repo's template when it isn't prompting, so pass it as the body.
+    template="$(pr_template)"
+    if [ -n "$template" ]; then
+        gh pr create --draft --fill --base "$base" --body-file "$template"
+    else
+        gh pr create --draft --fill --base "$base"
+    fi
 }
 
 g_undo() {
@@ -99,9 +190,9 @@ sub="$1"
 shift
 
 case "$sub" in
-    main) g_main "$@" ;;
     switch) g_switch "$@" ;;
     undo) g_undo "$@" ;;
+    draft) g_draft "$@" ;;
     pr)
         # Work-specific; delegates to the machine-local 'prs' command via dot.
         exec dot prs "$@"

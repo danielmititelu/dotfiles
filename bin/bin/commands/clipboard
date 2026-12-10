@@ -1,0 +1,177 @@
+#!/usr/bin/env bash
+# desc: Transform the clipboard (reverse, timestamp); pick an operation or name one
+
+set -eu
+
+# Operations as "name|description|expected input". Each one is implemented by
+# an op_<name> function that prints the result, or returns non-zero when the
+# input is not something it can transform.
+OPS=(
+    "reverse|Swap lat,lng coordinates|lat,lng (e.g. 12.34,-56.78)"
+    "timestamp|Convert between Unix timestamp and UTC date|unix seconds/ms or a date (e.g. 2024-01-31T12:00:00Z)"
+)
+
+op_reverse() {
+    local value pattern='^-?[0-9]+(\.[0-9]+)?,-?[0-9]+(\.[0-9]+)?$'
+    value="$(printf '%s' "$1" | tr -d '[:space:]')"
+    [[ "$value" =~ $pattern ]] || return 1
+    printf '%s\n' "${value#*,},${value%%,*}"
+}
+
+op_timestamp() {
+    local input="$1" ts parsed attempt out gnu_date=0
+    date -r 0 >/dev/null 2>&1 || gnu_date=1
+
+    # Numeric input -> date.
+    if [[ "$input" =~ ^-?[0-9]+$ ]]; then
+        ts="$input"
+        # Treat 13+ digit values as milliseconds.
+        if [ "${#ts}" -ge 13 ]; then
+            ts=$((ts / 1000))
+        fi
+        if [ "$gnu_date" -eq 0 ]; then
+            date -u -r "$ts"
+        else
+            date -u -d "@$ts"
+        fi
+        return
+    fi
+
+    # Otherwise a date string -> unix seconds.
+    if [ "$gnu_date" -eq 1 ]; then
+        date -u -d "$input" +%s
+        return
+    fi
+    # BSD date: try common ISO-ish formats, treating a trailing 'Z' as UTC.
+    # Missing fields are padded with zeros so `date -j` doesn't default them
+    # to the current time.
+    parsed="${input%Z}"
+    for attempt in \
+        "%Y-%m-%dT%H:%M:%S|$parsed" \
+        "%Y-%m-%dT%H:%M:%S|${parsed}:00" \
+        "%Y-%m-%d %H:%M:%S|$parsed" \
+        "%Y-%m-%d %H:%M:%S|${parsed}:00" \
+        "%Y-%m-%dT%H:%M:%S|${parsed}T00:00:00" \
+        "%Y-%m-%d %H:%M:%S|${parsed} 00:00:00"; do
+        if out="$(date -j -u -f "${attempt%%|*}" "${attempt#*|}" +%s 2>/dev/null)"; then
+            printf '%s\n' "$out"
+            return
+        fi
+    done
+    return 1
+}
+
+usage() {
+    local entry name rest
+    cat <<'EOF'
+Usage: dot clipboard [--print] [operation [input]]
+
+With no operation, pick one from a list of those that apply to the clipboard
+(click a row, or use the arrow keys and Enter). The result is printed and
+copied back to the clipboard.
+
+  -p, --print   print the result only and leave the clipboard unchanged
+  input         transform this value instead of the clipboard contents
+
+Operations:
+EOF
+    for entry in "${OPS[@]}"; do
+        name="${entry%%|*}"
+        rest="${entry#*|}"
+        printf '  %-10s %s\n' "$name" "${rest%%|*}"
+    done
+}
+
+# First line of a value, shortened so it fits in a message.
+summary() {
+    local first="${1%%$'\n'*}"
+    if [ "${#first}" -gt 60 ]; then
+        first="${first:0:60}..."
+    elif [ "$first" != "$1" ]; then
+        first="$first..."
+    fi
+    printf '%s' "$first"
+}
+
+require_cmd() {
+    command -v "$1" >/dev/null 2>&1 || { echo "clipboard: '$1' is required" >&2; exit 1; }
+}
+
+print_only=0
+op=""
+input=""
+have_input=0
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -h|--help) usage; exit 0 ;;
+        -p|--print) print_only=1 ;;
+        *)
+            if [ -z "$op" ]; then
+                op="$1"
+            elif [ "$have_input" -eq 0 ]; then
+                input="$1"
+                have_input=1
+            else
+                input="$input $1"
+            fi
+            ;;
+    esac
+    shift
+done
+
+if [ "$have_input" -eq 0 ]; then
+    require_cmd pbpaste
+    input="$(pbpaste)"
+fi
+input="$(printf '%s' "$input" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+if [ -z "$input" ]; then
+    echo "clipboard: nothing to transform, the clipboard is empty" >&2
+    exit 1
+fi
+
+if [ -n "$op" ]; then
+    expects=""
+    for entry in "${OPS[@]}"; do
+        if [ "${entry%%|*}" = "$op" ]; then
+            expects="${entry##*|}"
+        fi
+    done
+    if [ -z "$expects" ]; then
+        echo "clipboard: unknown operation '$op'" >&2
+        echo "Run 'dot clipboard --help' to see the operations." >&2
+        exit 1
+    fi
+    if ! result="$("op_$op" "$input" 2>/dev/null)"; then
+        echo "clipboard: '$op' expects $expects, got: $(summary "$input")" >&2
+        exit 1
+    fi
+else
+    rows=""
+    for entry in "${OPS[@]}"; do
+        name="${entry%%|*}"
+        if out="$("op_$name" "$input" 2>/dev/null)"; then
+            rows="$rows$(printf '%-10s %s' "$name" "$out")"$'\n'
+        fi
+    done
+    if [ -z "$rows" ]; then
+        echo "clipboard: no operation applies to: $(summary "$input")" >&2
+        echo "Run 'dot clipboard --help' to see the operations." >&2
+        exit 1
+    fi
+    require_cmd fzf
+    # left-click:accept turns each row into a button: one click runs it.
+    choice="$(printf '%s' "$rows" \
+        | fzf --prompt='apply ' --height=40% --reverse --no-sort \
+              --header="clipboard: $(summary "$input")" \
+              --bind 'left-click:accept')" \
+        || { echo "clipboard: cancelled" >&2; exit 130; }
+    op="${choice%% *}"
+    result="$("op_$op" "$input")"
+fi
+
+printf '%s\n' "$result"
+if [ "$print_only" -eq 0 ]; then
+    require_cmd pbcopy
+    printf '%s' "$result" | pbcopy
+    echo "Copied to clipboard." >&2
+fi
