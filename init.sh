@@ -15,6 +15,9 @@ stow -t ~ agents
 stow -t ~ copilot
 stow -t ~ claude
 
+# Merge dotfiles + work skills and link them for Claude/Copilot
+"$PWD/bin/bin/commands/skills"
+
 launchctl load ~/Library/LaunchAgents/com.user.nomouseaccel.plist 2>/dev/null || true
 
 # Dock: show instantly with no animation

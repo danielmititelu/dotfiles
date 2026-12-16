@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# desc: Merge dotfiles + ~/work skills into one folder and link it for Claude and Copilot
+
+set -eu
+
+DOTFILES="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../../.." && pwd)"
+SOURCES=("$DOTFILES/agents/.agents/skills" "$HOME/work/skills")
+MERGED="$HOME/.local/share/agent-skills"
+TARGETS=("$HOME/.claude/skills" "$HOME/.copilot/skills")
+
+mkdir -p "$MERGED"
+find "$MERGED" -mindepth 1 -maxdepth 1 -type l -delete
+
+for src in "${SOURCES[@]}"; do
+    [ -d "$src" ] || continue
+    for dir in "$src"/*/; do
+        [ -f "$dir/SKILL.md" ] || continue
+        name="$(basename "$dir")"
+        if [ -e "$MERGED/$name" ]; then
+            echo "error: duplicate skill '$name' ($(readlink "$MERGED/$name") and ${dir%/})" >&2
+            exit 1
+        fi
+        ln -s "${dir%/}" "$MERGED/$name"
+    done
+done
+
+for target in "${TARGETS[@]}"; do
+    mkdir -p "$(dirname "$target")"
+    if [ -L "$target" ]; then
+        ln -sfn "$MERGED" "$target"
+    elif [ -e "$target" ]; then
+        echo "error: $target exists and is not a symlink; move it away first" >&2
+        exit 1
+    else
+        ln -s "$MERGED" "$target"
+    fi
+done
+
+echo "Linked $(ls "$MERGED" | wc -l | tr -d ' ') skills -> ${TARGETS[*]}"
