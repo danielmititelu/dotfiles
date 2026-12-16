@@ -27,6 +27,12 @@ Machine-local scripts that shouldn't live in this repo (e.g. work-specific
 ones) go in `~/work/bin` — `dot` and tab-completion pick that folder up too
 when it exists.
 
+Set `G_BRANCH_PREFIX` (for example, `export G_BRANCH_PREFIX="name/"`) to
+prefill the editable name when creating a branch with `dot g switch` or
+`dot g draft`. On the default branch, `dot g draft` asks for a branch name
+and commit message, then commits all staged, unstaged, and untracked changes
+before creating the draft PR.
+
 ### Brew
 Install homebrew packages listed in Brewfile
 ```

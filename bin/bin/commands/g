@@ -12,12 +12,15 @@ Subcommands:
               branch (develop/master/main, whatever the remote says) is listed
               first, then the rest with the most recent work first.
               The '+ new branch' row above them asks for a name and creates
-              the branch from wherever you are.
+              the branch from wherever you are. Set G_BRANCH_PREFIX to prefill
+              the editable branch name.
               'g switch -' or 'g switch <name>' passes through to git.
   undo        Undo the last local commit, keeping its changes staged.
               Refuses if the commit was already pushed.
-  draft       Push the current branch and open a draft PR for it, then print
-              the PR link. Asks which branch to merge into (pick another
+  draft       Push the current branch and create a draft PR, then print and
+              open its link. On the default branch, first create a branch and
+              commit all changes after asking for a name and commit message.
+              Asks which branch to merge into (pick another
               feature branch for a stacked PR); 'g draft <base>' skips the
               question. The body is the repo's PR template, if it has one.
   pr list     Alias for the machine-local 'prs' command (work machines only).
@@ -72,6 +75,20 @@ pr_template() {
     done | head -n 1
 }
 
+prompt_branch_name() {
+    name=''
+    if [ -n "${G_BRANCH_PREFIX:-}" ]; then
+        require_cmd fzf
+        name="$(printf '%s\n' 'Press Enter to create branch' \
+            | fzf --prompt='new branch name: ' --height=40% --reverse \
+                --disabled --print-query --query="$G_BRANCH_PREFIX")" || return 130
+        name="${name%%$'\n'*}"
+    else
+        read -r -p 'new branch name: ' name || return 130
+    fi
+    [ -n "$name" ] || return 130
+}
+
 g_switch() {
     require_cmd git
     if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
@@ -91,11 +108,7 @@ g_switch() {
             --bind 'load:pos(2)')" \
         || { echo "g switch: cancelled" >&2; return 130; }
     if [ "$branch" = "$new_row" ]; then
-        read -r -p 'new branch name: ' name || true
-        if [ -z "$name" ]; then
-            echo "g switch: cancelled" >&2
-            return 130
-        fi
+        prompt_branch_name || { echo "g switch: cancelled" >&2; return 130; }
         git switch -c "$name"
         return
     fi
@@ -110,7 +123,7 @@ g_draft() {
         echo "g draft: not inside a git repo" >&2
         return 1
     fi
-    local current default existing base rows template
+    local current default existing base rows template url name message root
     current="$(git branch --show-current)"
     if [ -z "$current" ]; then
         echo "g draft: not on a branch" >&2
@@ -118,8 +131,20 @@ g_draft() {
     fi
     default="$(default_branch)"
     if [ "$current" = "$default" ]; then
-        echo "g draft: on the default branch ($default); create a branch first with 'g switch'" >&2
-        return 1
+        if [ -z "$(git status --porcelain --untracked-files=normal)" ]; then
+            echo "g draft: no changes to commit" >&2
+            return 1
+        fi
+        prompt_branch_name || { echo "g draft: cancelled" >&2; return 130; }
+        if ! read -r -p 'commit message: ' message || [ -z "$message" ]; then
+            echo "g draft: cancelled" >&2
+            return 130
+        fi
+        root="$(git rev-parse --show-toplevel)"
+        git switch -c "$name"
+        git -C "$root" add -A
+        git commit -m "$message"
+        current="$name"
     fi
 
     existing="$(gh pr list --head "$current" --state open --json url --jq '.[0].url // empty')"
@@ -152,14 +177,17 @@ g_draft() {
         return 1
     fi
 
+    require_cmd open
     git push -u origin HEAD
     # gh skips the repo's template when it isn't prompting, so pass it as the body.
     template="$(pr_template)"
     if [ -n "$template" ]; then
-        gh pr create --draft --fill --base "$base" --body-file "$template"
+        url="$(gh pr create --draft --fill --base "$base" --body-file "$template")"
     else
-        gh pr create --draft --fill --base "$base"
+        url="$(gh pr create --draft --fill --base "$base")"
     fi
+    echo "$url"
+    open "$url"
 }
 
 g_undo() {
